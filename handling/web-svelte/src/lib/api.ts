@@ -126,16 +126,46 @@ export function errorText(error: unknown) {
 	return error instanceof Error ? error.message : 'Request failed. Please try again.';
 }
 
+const API_KEY_STORAGE = 'nimblechonk.api_key';
+
+function storedApiKey() {
+	if (typeof window === 'undefined') return '';
+	try {
+		return window.sessionStorage.getItem(API_KEY_STORAGE) ?? '';
+	} catch {
+		return '';
+	}
+}
+
+function rememberApiKey(key: string) {
+	if (typeof window === 'undefined') return;
+	try {
+		window.sessionStorage.setItem(API_KEY_STORAGE, key);
+	} catch {
+		// The retry below still uses the key when browser storage is unavailable.
+	}
+}
+
 export async function request(path: string, body?: unknown, signal?: AbortSignal) {
-	const response = await fetch(path, {
-		signal,
-		cache: 'no-store',
-		...(body !== undefined && {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(body)
-		})
-	});
+	const send = (key: string) =>
+		fetch(path, {
+			signal,
+			cache: 'no-store',
+			method: body === undefined ? 'GET' : 'POST',
+			headers: {
+				...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+				...(key ? { Authorization: `Bearer ${key}` } : {})
+			},
+			...(body === undefined ? {} : { body: JSON.stringify(body) })
+		});
+	let response = await send(storedApiKey());
+	if (response.status === 401 && typeof window !== 'undefined') {
+		const key = window.prompt('NimbleChonk API key (saved for this tab):')?.trim();
+		if (key) {
+			rememberApiKey(key);
+			response = await send(key);
+		}
+	}
 	if (!response.ok || response.headers.get('Content-Type')?.includes('text/html')) {
 		const data = await response.json().catch(() => null);
 		throw new Error(

@@ -7,6 +7,8 @@
 //   4. cold-reset    (clean reset when no prefix matches)
 #pragma once
 
+#include <functional>
+#include <optional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -29,7 +31,7 @@ struct RadixOptions {
     bool disk_spillover = true;       // Tier 3.5 NVMe session spillover via session_save/session_load
     std::string disk_cache_dir = "data/radix-cache";
     double disk_cache_max_gb = 8.0;
-    int disk_min_tokens = 1024;
+    int disk_min_tokens = 1024;       // background/idle spill threshold; completed chats spill on switches too
 };
 
 struct SavedConv {
@@ -43,6 +45,8 @@ struct SavedConv {
     bool eos = false;
 };
 
+using RadixTailRenderer = std::function<void(size_t first, std::vector<int>& ids)>;
+
 struct DiskRadixEntry {
     u64 prefix_hash = 0;
     std::vector<int> ids;
@@ -51,6 +55,11 @@ struct DiskRadixEntry {
     bool has_conv = false;
     SavedConv conv;
 };
+
+// True when descendant contains ancestor's token prefix and ancestor is only a plain
+// token-prefix checkpoint. Saved conversation snapshots are always retained: two
+// follow-ups can diverge after the same completed turn.
+bool disk_entry_superseded_by_prefix(const DiskRadixEntry& ancestor, const DiskRadixEntry& descendant);
 
 struct RadixNode {
     std::vector<int> edge_ids; // compressed token edge from parent -> this node
@@ -88,7 +97,9 @@ public:
     RadixCache();
 
     void init_disk(const std::string& resolved_dir, const Checkpoint* ck);
-    bool spill_live_to_disk(Engine& eng, std::string* note_out = nullptr);
+    // force also caches a completed chat shorter than disk_min_tokens when switching conversations.
+    bool spill_live_to_disk(Engine& eng, std::string* note_out = nullptr, bool force = false,
+                            std::optional<u64> protect_hash = std::nullopt);
     size_t evict_ram_checkpoints(size_t keep_count, bool keep_root_only = false);
 
     void clear(Engine* eng, DFlash2Gen* dflash);
@@ -109,6 +120,15 @@ public:
                                   const std::string& tools_json, size_t& common_out,
                                   std::string& mode_out);
 
+    // Restore a completed multimodal conversation from NVMe and render only its new tail.
+    // The callback receives the first message after the cached assistant turn. False means
+    // that no usable disk conversation matched, leaving the caller's full-prefill path intact.
+    bool resolve_mm_chat(Engine& eng, DFlash2Gen* dflash, const Tekken& tok, int eos_id,
+                         const std::vector<ChatMessage>& msgs, const std::string& effort,
+                         const std::string& tools_json, std::vector<int>& ids_out,
+                         size_t& common_out, std::string& mode_out,
+                         const RadixTailRenderer& render_tail);
+
     void record_turn(const Engine& eng, const std::vector<ChatMessage>& msgs,
                      const std::string& effort, const std::string& tools_json,
                      const std::string& content, const std::string& reasoning,
@@ -125,6 +145,13 @@ public:
     const std::string& last_miss_reason() const { return last_miss_reason_; }
 
 private:
+    bool spill_completed_live(Engine& eng, std::optional<u64> protect_hash = std::nullopt,
+                              std::string* note_out = nullptr);
+    void cold_reset(Engine& eng, DFlash2Gen* dflash);
+    // Reset only the live engine sequence. RAM checkpoints remain available for later branches;
+    // clear() is the explicit operation that discards them too.
+    void reset_live(Engine* eng, DFlash2Gen* dflash);
+
     std::unique_ptr<RadixNode> root_;
     std::vector<SavedConv> recent_convs_; // rolling history of recent turns on active branch for 1-turn radix-turn-rewind
     std::string last_miss_reason_;
@@ -151,11 +178,12 @@ private:
     std::string entry_path(u64 hash) const;
     void load_disk_index();
     void save_disk_index() const;
-    void enforce_disk_budget();
+    void enforce_disk_budget(std::optional<u64> protect_hash = std::nullopt);
     bool restore_disk_entry(Engine& eng, DFlash2Gen* dflash, u64 target_hash,
                             bool restore_conv_tail, const Tekken* tok, int eos_id,
                             const std::vector<ChatMessage>* msgs,
-                            std::vector<int>* ids_out, size_t* common_out);
+                            std::vector<int>* ids_out, size_t* common_out,
+                            const RadixTailRenderer& tail_renderer = {});
 };
 
 } // namespace nc

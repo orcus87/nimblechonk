@@ -125,6 +125,8 @@ std::string tools_error(const Json& tools);
 // separators ", " and ": ", non-ASCII kept as UTF-8, '/' not escaped, numbers as Python's json.dumps writes them.
 // The same JSON value always gives the same bytes (the cached prefix stays valid). "" for an empty array.
 std::string tools_json_canonical(const Json& tools);
+// Cache-key form of the tools schema: empty, [], and null all mean no tools.
+std::string normalize_tools_json(const std::string& tools_json);
 
 // State machine over GENERATED ids (spec section 6). Always starts in CONTENT, whatever the prompt contained.
 //   output := [THINK reasoning /THINK] content (TOOL_CALLS name ARGS json)* EOS

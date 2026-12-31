@@ -59,11 +59,15 @@ std::string model_settings_json(const std::string& effort) {
 
 // The tools block is emitted iff the tool list is non-empty (spec section 4, jinja:33-35): "" and a serialised
 // EMPTY list ("[]", "null", possibly with JSON whitespace) both mean "no tools".
-static bool has_tools(const std::string& tools_json) {
+std::string normalize_tools_json(const std::string& tools_json) {
     std::string t;
     for (char c : tools_json)
         if (!(c == ' ' || c == '\t' || c == '\n' || c == '\r')) t.push_back(c);
-    return !(t.empty() || t == "[]" || t == "null");
+    return (t.empty() || t == "[]" || t == "null") ? std::string() : tools_json;
+}
+
+static bool has_tools(const std::string& tools_json) {
+    return !normalize_tools_json(tools_json).empty();
 }
 
 void chat_begin(const Tekken& tok, const std::string* system, const std::string& effort, const std::string& tools_json,

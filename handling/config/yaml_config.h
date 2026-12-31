@@ -121,7 +121,7 @@ struct NimbleConfig {
         bool disk_spillover = true;       // Spill/restore sessions on NVMe via O_DIRECT + CRC
         std::string disk_cache_dir = "data/radix-cache";
         double disk_cache_max_gb = 8.0;
-        int disk_min_tokens = 1024;
+        int disk_min_tokens = 1024;      // idle/background spills; conversation switches always preserve completed chats
     } radix;
 
     // [server]
