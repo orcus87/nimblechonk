@@ -164,9 +164,50 @@ static void test_handling_and_radix_helpers() {
         check(!same_tool_calls(a, c), "same_tool_calls: detects value mismatch");
         check(!same_tool_calls(a, d), "same_tool_calls: detects tool name rewrite");
         check(same_tool_calls(e1, e2), "same_tool_calls: treats empty args == '{}'");
+        check(normalize_tools_json("").empty() && normalize_tools_json(" [] ").empty() &&
+              normalize_tools_json("null").empty(), "tools cache key: empty schema variants agree");
+        check(normalize_tools_json("[{\"name\":\"x\"}]") == "[{\"name\":\"x\"}]",
+              "tools cache key: non-empty schema is preserved");
     }
 
-    // 3. Base64 & data-URL parser
+    // 3. Disk prefix deduplication must not erase a distinct conversation branch.
+    {
+        auto make_conv = [](const char* user, const char* answer) {
+            SavedConv sc;
+            sc.eos = true;
+            sc.msgs.push_back({"user", user});
+            sc.content = answer;
+            return sc;
+        };
+
+        DiskRadixEntry ancestor, descendant;
+        ancestor.ids = {1, 2, 3};
+        descendant.ids = {1, 2, 3, 4};
+        check(disk_entry_superseded_by_prefix(ancestor, descendant),
+              "disk dedup: plain token prefix can be superseded");
+
+        ancestor.has_conv = descendant.has_conv = true;
+        ancestor.conv = make_conv("hello", "answer");
+        descendant.conv = ancestor.conv;
+        descendant.conv.msgs.push_back({"assistant", "answer"});
+        descendant.conv.msgs.push_back({"user", "next"});
+        descendant.conv.content = "next answer";
+        check(!disk_entry_superseded_by_prefix(ancestor, descendant),
+              "disk dedup: conversation snapshot survives a continuation");
+
+        DiskRadixEntry other = descendant;
+        other.conv = make_conv("a different request", "other answer");
+        check(!disk_entry_superseded_by_prefix(ancestor, other),
+              "disk dedup: distinct conversation prefix is retained");
+        DiskRadixEntry fork = descendant;
+        fork.conv.msgs.back().content = "a divergent follow-up";
+        check(!disk_entry_superseded_by_prefix(ancestor, fork),
+              "disk dedup: divergent continuation retains branch-point snapshot");
+        check(!disk_entry_superseded_by_prefix(descendant, ancestor),
+              "disk dedup: longer entry is not superseded by its prefix");
+    }
+
+    // 4. Base64 & data-URL parser
     {
         std::string mime, err;
         std::vector<u8> bytes;
@@ -177,7 +218,7 @@ static void test_handling_and_radix_helpers() {
               "vision::parse_data_url: rejects non-data URLs cleanly");
     }
 
-    // 4. Telemetry installation ID, overwrite reset, spool persistence, and semver comparison
+    // 5. Telemetry installation ID, overwrite reset, spool persistence, and semver comparison
     {
         std::string tmp_id = "/tmp/nc_test_iid_" + std::to_string(getpid());
         std::string tmp_spool = "/tmp/nc_test_spool_" + std::to_string(getpid()) + ".json";
@@ -232,7 +273,7 @@ static void test_handling_and_radix_helpers() {
               "updater: compare_semver handles v-prefix and major/minor/patch");
     }
 
-    // 5. v1.2.5 stability regression tests: malformed messages, tool_call JSON, StopFilter 1-char splits
+    // 6. v1.2.5 stability regression tests: malformed messages, tool_call JSON, StopFilter 1-char splits
     {
         std::vector<ChatMessage> out;
         std::string err;

@@ -94,7 +94,7 @@ radix:
   disk_spillover: true         # Tier 3.5 NVMe session spillover (O_DIRECT + CRC) across repo/conv resets
   disk_cache_dir: "data/radix-cache"
   disk_cache_max_gb: 8.0
-  disk_min_tokens: 1024
+  disk_min_tokens: 1024         # idle/background spills; completed chats are also saved on conversation switches
 
 server:
   host: "127.0.0.1"

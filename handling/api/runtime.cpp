@@ -998,18 +998,21 @@ RunResult Runtime::run_completion(const std::vector<int>& ids, const SamplerPara
                                   Telemetry* tele,
                                   const std::function<void(int, int)>& on_prefill_progress,
                                   const std::function<bool()>& is_cancelled) {
-    radix.last_conv.eos = false;
     std::string mode;
     size_t common = radix.resolve_prefix_ids(*eng, dflash.get(), ids, reuse_kv, mode);
+    // The raw sequence is not a chat continuation. Invalidate the chat marker only
+    // after resolve_prefix_ids has had a chance to spill the completed chat.
+    radix.last_conv.eos = false;
     return run_with_prefix(ids, common, mode, sp, max_new, reuse_kv, tele, on_token,
                            on_prefill_progress, is_cancelled);
 }
 
 RunResult Runtime::run_chat_completion(const std::vector<ChatMessage>& msgs, const std::string& effort,
-                                       const std::string& tools_json, const SamplerParams& sp, int max_new,
+                                       std::string tools_json, const SamplerParams& sp, int max_new,
                                        Telemetry* tele, const std::function<bool(int)>& on_token,
                                        const std::function<void(int, int)>& on_prefill_progress,
                                        const std::function<bool()>& is_cancelled) {
+    tools_json = normalize_tools_json(tools_json);
     if (chat_has_images(msgs)) {
         if (!vision) {
             RunResult err_res;
@@ -1031,6 +1034,7 @@ RunResult Runtime::run_chat_completion(const std::vector<ChatMessage>& msgs, con
             int img_cursor = 0;
             for (size_t i = n_prev + 1; i < msgs.size(); ++i) {
                 const ChatMessage& m = msgs[i];
+                if (chat_implied_turn(msgs, i)) ids.push_back(eos_id);
                 if (m.role == "user") {
                     for (const ContentPart& p : m.parts) {
                         if (p.kind == ContentPart::IMAGE) {
@@ -1056,6 +1060,7 @@ RunResult Runtime::run_chat_completion(const std::vector<ChatMessage>& msgs, con
             for (const auto& r : tail_refs) {
                 embed_ov[r.token_index] = encoded[(size_t)r.image_ordinal]->embeds.data() + (size_t)r.patch_index * (size_t)dim;
             }
+            radix.last_conv.eos = false;
             return run_with_prefix(ids, common, "msg-continue", sp, max_new, false, tele, on_token,
                                    on_prefill_progress, is_cancelled, 0,
                                    tail_refs.empty() ? nullptr : embed_ov.data());
@@ -1083,14 +1088,62 @@ RunResult Runtime::run_chat_completion(const std::vector<ChatMessage>& msgs, con
         for (const auto& r : refs) {
             embed_ov[r.token_index] = encoded[(size_t)r.image_ordinal]->embeds.data() + (size_t)r.patch_index * (size_t)dim;
         }
+
+        // Try to continue a completed multimodal conversation from NVMe before
+        // falling back to a full multimodal prefill. All images are already encoded;
+        // the callback renders only messages after the cached assistant turn.
+        std::vector<PromptEmbedRef> tail_refs;
+        std::vector<std::shared_ptr<vision::EncodedImage>> tail_encoded;
+        RadixTailRenderer render_tail = [&](size_t first, std::vector<int>& out_ids) {
+            tail_refs.clear();
+            tail_encoded.clear();
+            std::vector<ImageLayout> tail_layouts;
+            size_t image_index = 0;
+            for (size_t i = 0; i < first && i < msgs.size(); ++i)
+                for (const auto& p : msgs[i].parts)
+                    if (p.kind == ContentPart::IMAGE) ++image_index;
+            int img_cursor = 0;
+            for (size_t i = first; i < msgs.size(); ++i) {
+                const ChatMessage& m = msgs[i];
+                if (chat_implied_turn(msgs, i)) out_ids.push_back(tok.eos);
+                if (m.role == "user") {
+                    for (const auto& p : m.parts) {
+                        if (p.kind != ContentPart::IMAGE) continue;
+                        tail_layouts.push_back(layouts[image_index]);
+                        tail_encoded.push_back(encoded[image_index]);
+                        ++image_index;
+                    }
+                    chat_user_mm(tok, m, vc.image_token_id, vc.image_break_token_id, vc.image_end_token_id,
+                                 tail_layouts, img_cursor, out_ids, tail_refs);
+                } else if (m.role == "assistant") {
+                    chat_assistant(tok, m, out_ids);
+                } else {
+                    chat_tool_result(tok, m.content, out_ids);
+                }
+            }
+        };
+        std::vector<int> restored_ids;
+        size_t restored_common = 0;
+        std::string restored_mode;
+        if (radix.resolve_mm_chat(*eng, dflash.get(), tok, eos_id, msgs, effort, tools_json,
+                                  restored_ids, restored_common, restored_mode, render_tail)) {
+            std::vector<const f32*> restored_ov(restored_ids.size(), nullptr);
+            for (const auto& r : tail_refs) {
+                restored_ov[r.token_index] = tail_encoded[(size_t)r.image_ordinal]->embeds.data() +
+                                             (size_t)r.patch_index * (size_t)dim;
+            }
+            return run_with_prefix(restored_ids, restored_common, restored_mode, sp, max_new, false, tele, on_token,
+                                   on_prefill_progress, is_cancelled, 0,
+                                   tail_refs.empty() ? nullptr : restored_ov.data());
+        }
+
         // Only reuse token-ID prefix strictly BEFORE the first image token (avoids [IMG]=10 collisions across different images!)
         const size_t first_img = refs.empty() ? ids.size() : refs[0].token_index;
         std::vector<int> pre_ids(ids.begin(), ids.begin() + (ptrdiff_t)first_img);
         std::string mode;
-        size_t common = pre_ids.empty()
-                            ? (radix.clear(eng.get(), dflash.get()), mode = "cold-reset", (size_t)0)
-                            : radix.resolve_prefix_ids(*eng, dflash.get(), pre_ids, true, mode);
+        size_t common = radix.resolve_prefix_ids(*eng, dflash.get(), pre_ids, true, mode);
         if (common > first_img) common = first_img;
+        radix.last_conv.eos = false;
         return run_with_prefix(ids, common, mode, sp, max_new, false, tele, on_token,
                                on_prefill_progress, is_cancelled, 0, embed_ov.data());
     }

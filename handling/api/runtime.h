@@ -115,7 +115,7 @@ struct Runtime {
                              const std::function<bool()>& is_cancelled = {});
 
     RunResult run_chat_completion(const std::vector<ChatMessage>& msgs, const std::string& effort,
-                                  const std::string& tools_json, const SamplerParams& sp, int max_new,
+                                  std::string tools_json, const SamplerParams& sp, int max_new,
                                   Telemetry* tele, const std::function<bool(int)>& on_token,
                                   const std::function<void(int, int)>& on_prefill_progress = {},
                                   const std::function<bool()>& is_cancelled = {});
